@@ -266,6 +266,7 @@ impl SheetApp {
             egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.grid_bg)).show(ui, |ui| {
                 let g0 = now_ms();
                 grid::show(self, ui);
+                panes::guard_comments_selection(self);
                 self.perf.grid_ms = now_ms() - g0;
             });
         }
@@ -282,6 +283,7 @@ impl SheetApp {
         if !had_message {
             widgets::message_box(self, &ctx);
         }
+        panes::show_discard_confirmation(self, &ctx);
         widgets::toast(self, &ctx);
         // Last, so its resize cursors win over the widgets under the window edges.
         ribbon::window_frame(self, &ctx);

@@ -358,7 +358,7 @@ pub(super) fn cell_toolbar(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh:
         Some(CellToolbarAction::Cut) => app.copy_to_clipboard(ui.ctx(), "edit.cut"),
         Some(CellToolbarAction::Copy) => app.copy_to_clipboard(ui.ctx(), "edit.copy"),
         Some(CellToolbarAction::Expand) => app.grid.cell_toolbar_expanded = !expanded,
-        Some(CellToolbarAction::Comment) => app.open_dialog("comment", json!({"threaded": true})),
+        Some(CellToolbarAction::Comment) => crate::panes::open_comments_for_selection(app),
         Some(CellToolbarAction::Clear) => app.run_or_alert("edit.clearContents", json!({})),
         Some(CellToolbarAction::Fill) => {
             let command = if selection.height() > 1 { "edit.fillDown" } else { "edit.fillRight" };

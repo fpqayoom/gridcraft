@@ -1,6 +1,6 @@
 //! The Comments pane: one Show Comments button, and a pane that keeps its width (#710).
 
-use egui::{Event, Modifiers, PointerButton, Pos2, pos2, vec2};
+use egui::{Event, Modifiers, PointerButton, Pos2, accesskit::Role, pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use gridcraft_engine::Session;
 use gridcraft_ui_egui::SheetApp;
@@ -48,6 +48,30 @@ fn drag(h: &mut Harness, from: Pos2, to: Pos2) {
     }
     h.input_mut().events.push(press(to, false));
     h.run_steps(3);
+}
+
+fn click_at(h: &mut Harness, pos: Pos2) {
+    let press = Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE };
+    let release = Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE };
+    h.input_mut().events.extend([Event::PointerMoved(pos), press]);
+    h.run_steps(1);
+    h.input_mut().events.push(release);
+    h.run_steps(2);
+}
+
+fn click_comment_input(h: &mut Harness) {
+    let rect = h.get_by_role_and_label(Role::MultilineTextInput, "Write a comment").rect();
+    click_at(h, rect.center());
+}
+
+fn tap_label(h: &mut Harness, label: &str) {
+    let rect = h.get_by_label(label).rect();
+    click_at(h, rect.center());
+}
+
+fn type_text(h: &mut Harness, text: &str) {
+    h.input_mut().events.push(Event::Text(text.into()));
+    h.run_steps(2);
 }
 
 #[test]
@@ -102,4 +126,97 @@ fn review_has_a_single_show_comments_button() {
     // The scan has to find a known single button, or a count of one below would prove nothing.
     assert_eq!(buttons_with_tip(&mut h, "New Comment"), 1);
     assert_eq!(buttons_with_tip(&mut h, "Comments pane"), 1);
+}
+
+#[test]
+fn comment_action_opens_panel_and_posts_to_the_selected_cell() {
+    let mut h = harness();
+    h.state_mut().grid.touch_ui = true;
+    h.run_steps(2);
+
+    h.get_by_label("Comment").click();
+    h.run_steps(2);
+    assert!(h.state().session.comments_pane);
+    click_comment_input(&mut h);
+    type_text(&mut h, "A real comment");
+    assert_eq!(h.get_by_role_and_label(Role::MultilineTextInput, "Write a comment").value().as_deref(), Some("A real comment"));
+    tap_label(&mut h, "Post");
+    h.run_steps(2);
+
+    let comment = h.state().session.active().and_then(|doc| doc.wb.active().and_then(|sheet| sheet.comments.get(&doc.selection.active)));
+    assert_eq!(comment.map(|comment| comment.text.as_str()), Some("A real comment"));
+
+    click_comment_input(&mut h);
+    type_text(&mut h, "A reply");
+    tap_label(&mut h, "Post");
+    h.run_steps(2);
+    let comment = h.state().session.active().and_then(|doc| doc.wb.active().and_then(|sheet| sheet.comments.get(&doc.selection.active)));
+    assert_eq!(comment.map(|comment| comment.replies.last().map(|(_, text)| text.as_str())), Some(Some("A reply")));
+}
+
+#[test]
+fn tapping_outside_with_a_draft_asks_before_discarding_or_switching_cells() {
+    let mut h = harness();
+    h.state_mut().grid.touch_ui = true;
+    h.run_steps(2);
+    h.get_by_label("Comment").click();
+    h.run_steps(2);
+    click_comment_input(&mut h);
+    type_text(&mut h, "Keep this until I confirm");
+    assert_eq!(h.get_by_role_and_label(Role::MultilineTextInput, "Write a comment").value().as_deref(), Some("Keep this until I confirm"));
+
+    let target = {
+        let app = h.state();
+        let sheet = app.session.active().unwrap().wb.active().unwrap();
+        app.grid.geo.as_ref().unwrap().screen_cell_rect(sheet, gridcraft_engine::core::CellRef::parse("J10").unwrap()).center()
+    };
+    click_at(&mut h, target);
+    assert!(h.query_by_label("You have un-posted comments in this file").is_some());
+    h.get_by_role_and_label(Role::Button, "Back to comment").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("You have un-posted comments in this file").is_none());
+    assert_eq!(h.state().session.active().unwrap().selection.active, gridcraft_engine::core::CellRef::default());
+
+    click_at(&mut h, target);
+    h.get_by_role_and_label(Role::Button, "Continue and discard comment").click();
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().selection.active, gridcraft_engine::core::CellRef::parse("J10").unwrap());
+    assert!(h.state().session.active().unwrap().wb.active().unwrap().comments.is_empty());
+}
+
+#[test]
+fn closing_the_comments_panel_keeps_the_draft_until_confirmed() {
+    let mut h = harness();
+    h.state_mut().grid.touch_ui = true;
+    h.run_steps(2);
+    h.get_by_label("Comment").click();
+    h.run_steps(2);
+    click_comment_input(&mut h);
+    type_text(&mut h, "Saved by staying in the panel");
+    assert_eq!(h.get_by_role_and_label(Role::MultilineTextInput, "Write a comment").value().as_deref(), Some("Saved by staying in the panel"));
+
+    tap_label(&mut h, "Close");
+    h.run_steps(2);
+    assert!(h.query_by_label("You have un-posted comments in this file").is_some());
+    tap_label(&mut h, "Back to comment");
+    h.run_steps(2);
+    tap_label(&mut h, "Post");
+    h.run_steps(2);
+    let comment = h.state().session.active().and_then(|doc| doc.wb.active().and_then(|sheet| sheet.comments.get(&doc.selection.active)));
+    assert_eq!(comment.map(|comment| comment.text.as_str()), Some("Saved by staying in the panel"));
+}
+
+#[test]
+fn ribbon_and_sheet_navigation_are_tappable() {
+    let mut h = harness();
+    h.get_by_role_and_label(Role::Tab, "Review").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ui.ribbon_tab, "Review");
+    h.get_by_label("New sheet (⇧F11)").click();
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().wb.sheets.len(), 2);
+    assert_eq!(h.state().session.active().unwrap().wb.active_sheet(), 1);
+    h.get_by_role_and_label(Role::Tab, "Sheet1").click();
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().wb.active_sheet(), 0);
 }
