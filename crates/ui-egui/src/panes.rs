@@ -15,14 +15,22 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         app.grid.pane = None;
         app.run_or_alert("review.showComments", json!({"on": true}));
     } else if app.grid.pane.is_some() && app.session.comments_pane {
-        app.run_or_alert("review.showComments", json!({"on": false}));
+        if comments_have_draft(app) {
+            app.grid.pane = None;
+            request_comments_discard(app, false, None);
+        } else {
+            app.run_or_alert("review.showComments", json!({"on": false}));
+        }
     }
     let Some(pane) = app.grid.pane.clone().or_else(|| app.session.comments_pane.then(|| "comments".to_string())) else { return };
+    if pane == "comments" {
+        ensure_comments_draft(app);
+    }
     let t = Tokens::get(ui.ctx());
     // Capped at half the window so a pane can never cover the sheet, whatever its content asks for.
     let max = (ui.available_width() / 2.0).max(300.0);
     let panel = egui::Panel::right("task_pane").default_size(300.0).max_size(max).resizable(true);
-    panel.frame(egui::Frame::NONE.fill(t.ribbon).inner_margin(10)).show(ui, |ui| {
+    let output = panel.frame(egui::Frame::NONE.fill(t.ribbon).inner_margin(10)).show(ui, |ui| {
         ui.horizontal(|ui| {
             let title = match pane.as_str() {
                 "comments" => "Comments",
@@ -35,9 +43,14 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if crate::widgets::icon_button(ui, crate::icons::Icon::Close, t.text_dim, "Close", vec2(22.0, 22.0)).clicked() {
                     if pane == "comments" {
-                        app.run_or_alert("review.showComments", json!({"on": false}));
+                        if comments_have_draft(app) {
+                            request_comments_discard(app, true, None);
+                        } else {
+                            app.run_or_alert("review.showComments", json!({"on": false}));
+                        }
+                    } else {
+                        app.grid.pane = None;
                     }
-                    app.grid.pane = None;
                 }
             });
         });
@@ -50,13 +63,65 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
             _ => {}
         });
     });
+    if pane == "comments" {
+        guard_outside_comments(app, ui.ctx(), output.response.rect);
+    }
 }
 
-/// Lists comments and replies, links each to its cell, and runs delete/resolve/reopen/reply commands.
+/// Draws a new-comment input, lists threads and replies, and runs their cell and thread actions.
 fn comments(app: &mut SheetApp, ui: &mut Ui) {
-    let Some(d) = app.session.active() else { return };
-    let Some(sh) = d.wb.active() else { return };
-    let list: Vec<(String, gridcraft_engine::model::Comment)> = sh.comments.iter().map(|(c, m)| (c.a1(), m.clone())).collect();
+    app.grid.comments_reply_draft = false;
+    guard_comments_selection(app);
+    let Some((doc, sheet, selection, list)) = app.session.active().and_then(|d| {
+        d.wb.active()
+            .map(|sh| (d.uid, d.wb.active_sheet(), d.selection.clone(), sh.comments.iter().map(|(c, m)| (c.a1(), m.clone())).collect::<Vec<_>>()))
+    }) else {
+        return;
+    };
+    let target_cell = selection.active;
+    if app.grid.comments_draft.as_ref().is_none_or(|draft| draft.doc != doc || draft.sheet != sheet || draft.cell != target_cell) {
+        if comments_have_draft(app) {
+            request_comments_discard(app, false, None);
+        } else {
+            ensure_comments_draft(app);
+        }
+    }
+    let mut post_text = None;
+    if let Some(draft) = app.grid.comments_draft.as_mut() {
+        ui.label(format!("{} {}", crate::i18n::current(ui.ctx()).tr("Comment on"), draft.cell.a1()));
+        let input = ui.add(
+            egui::TextEdit::multiline(&mut draft.text)
+                .hint_text(crate::i18n::current(ui.ctx()).tr("Write a comment…"))
+                .desired_rows(3)
+                .desired_width(ui.available_width()),
+        );
+        let input_label = crate::i18n::current(ui.ctx()).tr("Write a comment");
+        input.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, input_label));
+        ui.horizontal(|ui| {
+            let enabled = !draft.text.trim().is_empty();
+            if ui.add_enabled(enabled, egui::Button::new(crate::i18n::current(ui.ctx()).tr("Post"))).clicked() {
+                post_text = Some((draft.sheet, draft.cell, draft.text.clone()));
+            }
+        });
+        ui.separator();
+    }
+    if let Some((sheet, cell, text)) = post_text {
+        let is_reply = app
+            .session
+            .active()
+            .and_then(|doc| doc.wb.sheet(sheet))
+            .and_then(|sheet| sheet.comments.get(&cell))
+            .is_some_and(|comment| comment.threaded);
+        let command = if is_reply { "review.replyComment" } else { "review.newComment" };
+        match app.run(command, json!({"sheet": sheet, "cell": cell.a1(), "text": text})) {
+            Ok(_) => {
+                if let Some(draft) = app.grid.comments_draft.as_mut() {
+                    draft.text.clear();
+                }
+            }
+            Err(error) => app.message = Some(("Comments".into(), crate::clean_error(&error))),
+        }
+    }
     if list.is_empty() {
         ui.label(egui::RichText::new("No comments on this sheet yet. Select a cell and choose New Comment.").italics());
     }
@@ -83,7 +148,7 @@ fn comments(app: &mut SheetApp, ui: &mut Ui) {
                 for (a, txt) in &c.replies {
                     ui.label(egui::RichText::new(format!("↳ {a}: {txt}")).color(t.text));
                 }
-                let key = egui::Id::unique(("reply", &cell));
+                let key = egui::Id::new(("reply", cell.as_str()));
                 let mut draft: String = ui.ctx().data_mut(|m| m.get_temp(key)).unwrap_or_default();
                 // Buttons first, right to left, so the reply field gets exactly the width they leave:
                 // a field sized by a guess wider than the row pushes the resizable pane wider every frame.
@@ -98,14 +163,167 @@ fn comments(app: &mut SheetApp, ui: &mut Ui) {
                         let send = ui.small_button("Send").clicked();
                         let r = ui.add(egui::TextEdit::singleline(&mut draft).hint_text("Reply…").desired_width(ui.available_width()));
                         if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) || send) && !draft.is_empty() {
-                            app.run_or_alert("review.replyComment", json!({"cell": cell, "text": draft}));
-                            draft.clear();
+                            match app.run("review.replyComment", json!({"cell": cell, "text": draft})) {
+                                Ok(_) => draft.clear(),
+                                Err(error) => app.message = Some(("Comments".into(), crate::clean_error(&error))),
+                            }
                         }
                     });
                 });
+                app.grid.comments_reply_draft |= !draft.is_empty();
                 ui.ctx().data_mut(|m| m.insert_temp(key, draft));
             });
         ui.add_space(6.0);
+    }
+}
+
+/// Starts the Comments pane on the current cell without replacing an in-progress draft.
+pub(crate) fn open_comments_for_selection(app: &mut SheetApp) {
+    if comments_have_draft(app) {
+        request_comments_discard(app, false, None);
+        return;
+    }
+    ensure_comments_draft(app);
+    app.grid.pane = None;
+    if !app.session.comments_pane {
+        app.run_or_alert("review.showComments", json!({"on": true}));
+    }
+}
+
+fn ensure_comments_draft(app: &mut SheetApp) {
+    let Some(doc) = app.session.active() else { return };
+    let draft = crate::grid::CommentsDraft {
+        doc: doc.uid,
+        sheet: doc.wb.active_sheet(),
+        cell: doc.selection.active,
+        selection: doc.selection.clone(),
+        text: String::new(),
+    };
+    if app.grid.comments_draft.as_ref().is_none_or(|current| current.doc != draft.doc || current.sheet != draft.sheet || current.cell != draft.cell) {
+        if comments_have_draft(app) {
+            request_comments_discard(app, false, None);
+        } else {
+            app.grid.comments_draft = Some(draft);
+        }
+    }
+}
+
+fn comments_have_draft(app: &SheetApp) -> bool {
+    app.grid.comments_draft.as_ref().is_some_and(|draft| !draft.text.is_empty()) || app.grid.comments_reply_draft
+}
+
+fn request_comments_discard(app: &mut SheetApp, close: bool, cell: Option<gridcraft_engine::core::CellRef>) {
+    app.grid.comments_discard_confirmation = true;
+    app.grid.comments_close_requested |= close;
+    app.grid.comments_pending_cell = cell;
+}
+
+fn guard_outside_comments(app: &mut SheetApp, ctx: &egui::Context, panel: egui::Rect) {
+    if !comments_have_draft(app) || app.grid.comments_discard_confirmation {
+        return;
+    }
+    let screen = ctx.content_rect();
+    let geo = app.grid.geo.clone();
+    let sheet = app.session.active().and_then(|d| d.wb.active().cloned());
+    for (index, rect) in [
+        egui::Rect::from_min_max(screen.min, egui::pos2(panel.left(), screen.bottom())),
+        egui::Rect::from_min_max(egui::pos2(panel.left(), screen.top()), egui::pos2(screen.right(), panel.top())),
+        egui::Rect::from_min_max(egui::pos2(panel.left(), panel.bottom()), screen.max),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if !rect.is_positive() {
+            continue;
+        }
+        let clicked = egui::Area::new(egui::Id::new(("comments-draft-outside-guard", index)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .interactable(true)
+            .show(ctx, |ui| ui.allocate_exact_size(rect.size(), egui::Sense::click()).1.clicked())
+            .inner;
+        if clicked {
+            let pos = ctx.input(|input| input.pointer.interact_pos());
+            let cell = pos
+                .filter(|pos| geo.as_ref().is_some_and(|geo| geo.cells.contains(*pos)))
+                .and_then(|pos| sheet.as_ref().zip(geo.as_ref()).map(|(sheet, geo)| geo.cell_at(sheet, pos)));
+            request_comments_discard(app, false, cell);
+        }
+    }
+}
+
+/// Restores the selection a comment draft belongs to and asks before changing it.
+pub(crate) fn guard_comments_selection(app: &mut SheetApp) {
+    let Some(draft) = app.grid.comments_draft.as_ref().filter(|_| comments_have_draft(app)).cloned() else { return };
+    let Some(doc) = app.session.active() else { return };
+    if doc.uid == draft.doc && doc.wb.active_sheet() == draft.sheet && doc.selection == draft.selection {
+        return;
+    }
+    let pending_cell = (doc.uid == draft.doc && doc.wb.active_sheet() == draft.sheet && doc.selection.active != draft.selection.active)
+        .then_some(doc.selection.active);
+    if doc.uid == draft.doc {
+        if doc.wb.active_sheet() != draft.sheet {
+            app.run_or_alert("sheet.activate", json!({"sheet": draft.sheet}));
+        }
+        let ranges = draft.selection.ranges.iter().map(|range| range.a1()).collect::<Vec<_>>().join(",");
+        app.run_or_alert("selection.set", json!({"range": ranges, "active": draft.selection.active.a1()}));
+    }
+    request_comments_discard(app, false, pending_cell);
+}
+
+/// Presents the confirmation after the app has drawn its normal content, so it blocks the
+/// underlying controls while preserving the Comments pane and its text.
+pub(crate) fn show_discard_confirmation(app: &mut SheetApp, ctx: &egui::Context) {
+    if !app.grid.comments_discard_confirmation {
+        return;
+    }
+    let mut keep = false;
+    let mut discard = false;
+    egui::Modal::new(egui::Id::new("comments-discard-confirmation")).show(ctx, |ui| {
+        ui.set_max_width(360.0);
+        ui.heading(crate::i18n::current(ctx).tr("You have un-posted comments in this file"));
+        ui.horizontal(|ui| {
+            if ui.button(crate::i18n::current(ctx).tr("Continue and discard comment")).clicked() {
+                discard = true;
+            }
+            if ui.button(crate::i18n::current(ctx).tr("Back to comment")).clicked() {
+                keep = true;
+            }
+        });
+    });
+    if keep {
+        app.grid.comments_discard_confirmation = false;
+        app.grid.comments_close_requested = false;
+        app.grid.comments_pending_cell = None;
+    }
+    if discard {
+        let pending_cell = app.grid.comments_pending_cell.take();
+        let close = app.grid.comments_close_requested;
+        if let Some(draft) = app.grid.comments_draft.as_mut() {
+            draft.text.clear();
+        }
+        if let Some(sh) = app.session.active().and_then(|d| d.wb.active()) {
+            for cell in sh.comments.keys() {
+                let key = egui::Id::new(("reply", cell.a1()));
+                ctx.data_mut(|data| data.remove::<String>(key));
+            }
+        }
+        app.grid.comments_reply_draft = false;
+        app.grid.comments_discard_confirmation = false;
+        app.grid.comments_close_requested = false;
+        if close {
+            app.grid.comments_draft = None;
+            app.run_or_alert("review.showComments", json!({"on": false}));
+            app.grid.pane = None;
+        } else if let Some(cell) = pending_cell {
+            if let Some(draft) = app.grid.comments_draft.as_mut() {
+                draft.cell = cell;
+                draft.selection = gridcraft_engine::selection::Selection::at(cell);
+            }
+            app.run_or_alert("selection.set", json!({"cell": cell.a1()}));
+        } else if let Some(draft) = app.grid.comments_draft.as_mut() {
+            draft.text.clear();
+        }
     }
 }
 

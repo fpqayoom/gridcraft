@@ -305,6 +305,7 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                     let tw = ui.painter().layout_no_wrap(name.clone(), font.clone(), t.text).size().x;
                                     let w = (tw + 32.0).max(72.0);
                                     let (r, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click_and_drag());
+                                    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, name.clone()));
                                     if active && reveal_active {
                                         resp.scroll_to_me(None);
                                     }

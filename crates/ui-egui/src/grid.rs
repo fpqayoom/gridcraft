@@ -387,6 +387,16 @@ pub struct GridState {
     pub list_picker_items: Option<ListPickerItems>,
     /// Open task pane: comments, watch, selection, formatChart.
     pub pane: Option<String>,
+    /// An unposted comment belongs to the cell and selection it was started on.
+    pub(crate) comments_draft: Option<CommentsDraft>,
+    /// An unposted comment or reply is awaiting a keep/discard decision.
+    pub(crate) comments_discard_confirmation: bool,
+    /// Closing the pane was the action that asked for confirmation.
+    pub(crate) comments_close_requested: bool,
+    /// The cell tapped outside the pane, if the tap was in the grid.
+    pub(crate) comments_pending_cell: Option<CellRef>,
+    /// Whether a reply field currently holds unposted text.
+    pub(crate) comments_reply_draft: bool,
     /// Ink stroke being drawn (sheet points).
     pub ink: Vec<[f32; 2]>,
     /// Page ranges for Page Break Preview, cached per (doc uid, revision, sheet).
@@ -444,6 +454,15 @@ pub struct GridState {
     pub header_drag_base: Vec<String>,
     /// What the macro step editor shows on the grid (Check, debugging).
     pub macro_overlay: Option<crate::macro_editor::MacroOverlay>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CommentsDraft {
+    pub(crate) doc: u64,
+    pub(crate) sheet: usize,
+    pub(crate) cell: CellRef,
+    pub(crate) selection: gridcraft_engine::selection::Selection,
+    pub(crate) text: String,
 }
 
 /// Excel's keyboard selection modes, shown in the status bar. In Extend mode (F8) arrow keys and
