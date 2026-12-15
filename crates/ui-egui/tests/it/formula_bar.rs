@@ -1,6 +1,7 @@
 //! The auto-growing formula bar, the 5-line in-cell editor and the code editor widget.
 
 use egui::{Event, Key, Modifiers, Rect, vec2};
+use egui_kittest::kittest::Queryable as _;
 use gridcraft_engine::Session;
 use gridcraft_engine::core::{CellRef, Value};
 use gridcraft_ui_egui::formula_bar::{BarLayout, MAX_LINES, one_line};
@@ -75,6 +76,8 @@ fn bar_grows_to_five_lines_then_scrolls_with_name_box_pinned() {
     h.state_mut().begin_edit(None, true);
     h.run_steps(2);
     type_text(&mut h, "line 1");
+    settle(&mut h);
+    let editing_buttons = layout(&h).buttons;
     for n in 2..=8 {
         alt_enter(&mut h);
         type_text(&mut h, &format!("line {n}"));
@@ -84,7 +87,7 @@ fn bar_grows_to_five_lines_then_scrolls_with_name_box_pinned() {
         let expect = base + (n.min(MAX_LINES) - 1) as f32 * rh;
         assert!((l.height - expect).abs() < 0.5, "{n} lines: height {} expected {expect}", l.height);
         assert!(same(l.name_box, one.name_box), "the Name Box stays on the first line ({n} lines)");
-        assert!(same(l.buttons, one.buttons), "the buttons stay on the first line ({n} lines)");
+        assert!(same(l.buttons, editing_buttons), "the buttons stay on the first line ({n} lines)");
         let caret = l.caret.expect("a caret while editing");
         assert!(l.field.contains_rect(caret.shrink(0.5)), "the caret stays visible at {n} lines: {caret:?} in {:?}", l.field);
     }
@@ -148,6 +151,29 @@ fn height_eases_instead_of_jumping() {
     assert!(mid > base + 0.5 && mid < base + 4.0 * rh - 0.5, "mid-ease height {mid}");
     settle(&mut h);
     assert!((layout(&h).height - (base + 4.0 * rh)).abs() < 0.5);
+}
+
+#[test]
+fn formula_bar_edit_buttons_only_show_while_editing_and_apply_their_actions() {
+    let mut h = harness(blank());
+    assert!(h.query_by_label("Cancel").is_none());
+    assert!(h.query_by_label("Confirm").is_none());
+
+    h.state_mut().begin_edit(Some("kept".into()), true);
+    settle(&mut h);
+    assert!(h.query_by_label("Cancel").is_some());
+    h.get_by_label("Cancel").click();
+    settle(&mut h);
+    assert!(h.state().editor.is_none());
+    assert_eq!(h.state().session.active().and_then(|d| d.wb.active().map(|s| s.value(CellRef::parse("A1").unwrap()))), Some(Value::Empty));
+
+    h.state_mut().begin_edit(Some("saved".into()), true);
+    settle(&mut h);
+    assert!(h.query_by_label("Confirm").is_some());
+    h.get_by_label("Confirm").click();
+    settle(&mut h);
+    assert!(h.state().editor.is_none());
+    assert_eq!(h.state().session.active().and_then(|d| d.wb.active().map(|s| s.value(CellRef::parse("A1").unwrap()))), Some(Value::from("saved")));
 }
 
 /// Opens a multi-line edit in B3, checks the text is kept whole, and returns the painted editor height.

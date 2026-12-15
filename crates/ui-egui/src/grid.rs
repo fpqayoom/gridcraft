@@ -146,6 +146,10 @@ pub enum Drag {
     #[default]
     None,
     Select,
+    ResizeSelection {
+        corner: SelectionCorner,
+        fixed: CellRef,
+    },
     Rows(u32),
     Cols(u32),
     /// Point mode over the row headers: the formula's reference runs from this row to the pointer.
@@ -210,6 +214,12 @@ pub enum Drag {
         corner: crate::objects::Handle,
         to: Option<RangeRef>,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectionCorner {
+    Start,
+    End,
 }
 
 /// The fill a left-drag of the handle just made, which the Auto Fill Options button can redo
@@ -344,6 +354,12 @@ pub struct GridState {
     pub context_menu: Option<Pos2>,
     /// The frame a right-click opened `context_menu` in: that click's own press doesn't close it.
     pub context_menu_frame: u64,
+    /// The floating cell toolbar shows its labeled actions.
+    pub cell_toolbar_expanded: bool,
+    /// The floating toolbar's two-step Paste popover is open.
+    pub paste_popover: bool,
+    /// A touch has interacted with this sheet; show controls sized and arranged for touch.
+    pub touch_ui: bool,
     /// After a right-drag of the fill handle: the source, the dragged range and where to open the menu.
     pub fill_menu: Option<(RangeRef, RangeRef, Pos2)>,
     /// The trends the fill menu lists, cached per (doc uid, revision, sheet, source, dragged range):

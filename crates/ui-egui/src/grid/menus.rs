@@ -2,6 +2,7 @@ use super::editor::popup_dismissed;
 use super::geo::Geo;
 use super::tables::filter_table_range;
 use super::{Arc, Drag, FillTag, RangeRef, Rect, Sense, Sheet, SheetApp, Stroke, Tokens, col_to_letters, json, pos2, vec2};
+use crate::icons::Icon;
 
 /// Draws the filter-header popup: sort, search/select-all, apply/clear, a lazily installed table autofilter, new-open search focus and dismissal.
 pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool) {
@@ -239,6 +240,194 @@ pub(super) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
             && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !resp.response.rect.contains(p)))
     {
         app.grid.context_menu = None;
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CellToolbarAction {
+    Back,
+    OpenPaste,
+    Paste,
+    Cut,
+    Copy,
+    Expand,
+    Comment,
+    Clear,
+    Fill,
+    Edit,
+}
+
+pub(super) fn cell_toolbar(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: &Sheet) {
+    if !app.grid.touch_ui {
+        app.grid.paste_popover = false;
+        return;
+    }
+    if app.editor.is_some()
+        || app.dialog.is_some()
+        || app.backstage.is_some()
+        || app.selected_object.is_some()
+        || app.grid.context_menu.is_some()
+        || app.grid.fill_menu.is_some()
+        || app.grid.filter_menu.is_some()
+        || app.grid.header_menu.is_some()
+        || app.grid.list_picker.is_some()
+    {
+        app.grid.paste_popover = false;
+        return;
+    }
+    let Some(doc) = app.session.active() else { return };
+    let selection = doc.selection.current();
+    let selection_rect = geo.mirror_rect(geo.range_rect(sh, selection));
+    let expanded = app.grid.cell_toolbar_expanded;
+    let paste = app.grid.paste_popover;
+    let screen = ui.ctx().content_rect();
+    let toolbar_width = screen.width().min(360.0).max(0.0);
+    let width = (toolbar_width - 14.0).max(0.0);
+    let height = if paste {
+        44.0
+    } else if expanded {
+        78.0
+    } else {
+        42.0
+    };
+    let position = cell_toolbar_position(selection_rect, screen, vec2(toolbar_width, height));
+    let toolbar_id = ui.scope_id().with(("cell_toolbar", doc.uid));
+    let mut action = None;
+    let response = egui::Area::new(toolbar_id)
+        .accessible_name(crate::i18n::current(ui.ctx()).tr("Cell actions"))
+        .role(egui::Role::Toolbar)
+        .order(egui::Order::Foreground)
+        .fixed_pos(position)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_width(width);
+                let t = Tokens::get(ui.ctx());
+                let lang = crate::i18n::current(ui.ctx());
+                if paste {
+                    ui.horizontal(|ui| {
+                        if ui.button(lang.tr("< Paste")).clicked() {
+                            action = Some(CellToolbarAction::Back);
+                        }
+                        if ui.button(lang.tr("Paste")).clicked() {
+                            action = Some(CellToolbarAction::Paste);
+                        }
+                    });
+                    return;
+                }
+                ui.horizontal(|ui| {
+                    if cell_toolbar_icon_button(ui, Icon::Cut, t.text, "Cut").clicked() {
+                        action = Some(CellToolbarAction::Cut);
+                    }
+                    if cell_toolbar_icon_button(ui, Icon::Copy, t.text, "Copy").clicked() {
+                        action = Some(CellToolbarAction::Copy);
+                    }
+                    if cell_toolbar_icon_button(ui, Icon::Paste, t.text, "Paste").clicked() {
+                        action = Some(CellToolbarAction::OpenPaste);
+                    }
+                    let (icon, label) = if expanded { (Icon::ChevronUp, "Collapse actions") } else { (Icon::Chevron, "Expand actions") };
+                    if cell_toolbar_icon_button(ui, icon, t.text, label).clicked() {
+                        action = Some(CellToolbarAction::Expand);
+                    }
+                });
+                if expanded {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(lang.tr("Comment")).clicked() {
+                            action = Some(CellToolbarAction::Comment);
+                        }
+                        if ui.button(lang.tr("Clear")).clicked() {
+                            action = Some(CellToolbarAction::Clear);
+                        }
+                        let can_fill = selection.width() > 1 || selection.height() > 1;
+                        if ui.add_enabled(can_fill, egui::Button::new(lang.tr("Fill"))).clicked() {
+                            action = Some(CellToolbarAction::Fill);
+                        }
+                        if ui.button(lang.tr("Edit")).clicked() {
+                            action = Some(CellToolbarAction::Edit);
+                        }
+                    });
+                }
+            });
+        });
+    match action {
+        Some(CellToolbarAction::Back) => app.grid.paste_popover = false,
+        Some(CellToolbarAction::OpenPaste) => app.grid.paste_popover = true,
+        Some(CellToolbarAction::Paste) => {
+            app.grid.paste_popover = false;
+            app.paste_from_clipboard();
+        }
+        Some(CellToolbarAction::Cut) => app.copy_to_clipboard(ui.ctx(), "edit.cut"),
+        Some(CellToolbarAction::Copy) => app.copy_to_clipboard(ui.ctx(), "edit.copy"),
+        Some(CellToolbarAction::Expand) => app.grid.cell_toolbar_expanded = !expanded,
+        Some(CellToolbarAction::Comment) => app.open_dialog("comment", json!({"threaded": true})),
+        Some(CellToolbarAction::Clear) => app.run_or_alert("edit.clearContents", json!({})),
+        Some(CellToolbarAction::Fill) => {
+            let command = if selection.height() > 1 { "edit.fillDown" } else { "edit.fillRight" };
+            app.run_or_alert(command, json!({}));
+        }
+        Some(CellToolbarAction::Edit) => app.begin_edit(None, true),
+        None => {
+            if paste && ui.ctx().input(|i| i.pointer.any_pressed()) && !response.response.contains_pointer() && !response.response.hovered() {
+                app.grid.paste_popover = false;
+            }
+        }
+    }
+}
+
+fn cell_toolbar_icon_button(ui: &mut egui::Ui, icon: Icon, color: egui::Color32, label: &str) -> egui::Response {
+    let response = crate::widgets::icon_button(ui, icon, color, label, vec2(30.0, 30.0));
+    let label = crate::i18n::current(ui.ctx()).tr(label);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    response
+}
+
+fn cell_toolbar_position(selection: Rect, screen: Rect, size: egui::Vec2) -> egui::Pos2 {
+    let clamp = |p: egui::Pos2| {
+        egui::pos2(
+            p.x.clamp(screen.left(), (screen.right() - size.x).max(screen.left())),
+            p.y.clamp(screen.top(), (screen.bottom() - size.y).max(screen.top())),
+        )
+    };
+    let x = selection.center().x - size.x * 0.5;
+    let gap = 30.0;
+    let candidates = [
+        egui::pos2(x, selection.top() - size.y - gap),
+        egui::pos2(x, selection.bottom() + gap),
+        egui::pos2(selection.right() + gap, selection.top()),
+        egui::pos2(selection.left() - size.x - gap, selection.top()),
+    ];
+    let handles =
+        [Rect::from_center_size(selection.left_top(), vec2(44.0, 44.0)), Rect::from_center_size(selection.right_bottom(), vec2(44.0, 44.0))];
+    candidates
+        .into_iter()
+        .map(clamp)
+        .find(|p| {
+            let rect = Rect::from_min_size(*p, size);
+            handles.iter().all(|handle| !rect.intersects(*handle))
+        })
+        .unwrap_or_else(|| clamp(candidates[0]))
+}
+
+#[cfg(test)]
+mod cell_toolbar_position_tests {
+    use super::*;
+
+    #[test]
+    fn toolbar_stays_in_content_and_clear_of_corner_handles() {
+        let screen = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(400.0, 600.0));
+        let size = vec2(320.0, 78.0);
+        for selection in [
+            Rect::from_min_max(egui::pos2(120.0, 250.0), egui::pos2(260.0, 340.0)),
+            Rect::from_min_max(egui::pos2(12.0, 12.0), egui::pos2(72.0, 36.0)),
+            Rect::from_min_max(egui::pos2(320.0, 550.0), egui::pos2(380.0, 580.0)),
+        ] {
+            let pos = cell_toolbar_position(selection, screen, size);
+            let toolbar = Rect::from_min_size(pos, size);
+            assert!(screen.contains_rect(toolbar), "{toolbar:?} is inside {screen:?}");
+            for corner in [selection.left_top(), selection.right_bottom()] {
+                let handle = Rect::from_center_size(corner, vec2(44.0, 44.0));
+                assert!(!toolbar.intersects(handle), "{toolbar:?} leaves the handle {handle:?} clear");
+            }
+        }
     }
 }
 

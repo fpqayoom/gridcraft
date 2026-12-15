@@ -110,23 +110,27 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
                 layout.name_box = name_box(app, ui, &t);
                 ui.add_space(4.0);
                 let editing = app.editor.is_some();
-                let c = if editing { t.text } else { t.text_disabled };
-                let cancel = crate::widgets::icon_button(ui, Icon::Close, c, "Cancel", vec2(22.0, 24.0));
-                if cancel.clicked() && editing {
-                    app.cancel_edit();
-                }
-                if crate::widgets::icon_button(ui, Icon::Check, c, "Enter", vec2(22.0, 24.0)).clicked() && editing {
-                    // The Enter button is Enter: it takes the searched list's highlighted entry.
-                    if let Some(ed) = app.editor.as_mut() {
-                        ed.list_accept = true;
+                let mut buttons = Rect::NOTHING;
+                if editing {
+                    let cancel = crate::widgets::icon_button(ui, Icon::Close, t.text, "Cancel", vec2(22.0, 24.0));
+                    if cancel.clicked() {
+                        app.cancel_edit();
                     }
-                    app.commit_edit(0, 0, false, false);
+                    let confirm = crate::widgets::icon_button(ui, Icon::Check, t.text, "Confirm", vec2(22.0, 24.0));
+                    if confirm.clicked() {
+                        // Confirm also accepts the highlighted entry in a searched list.
+                        if let Some(ed) = app.editor.as_mut() {
+                            ed.list_accept = true;
+                        }
+                        app.commit_edit(0, 0, false, false);
+                    }
+                    buttons = cancel.rect.union(confirm.rect);
                 }
                 let fx = crate::widgets::icon_button(ui, Icon::Fx, t.text, "Insert Function", vec2(26.0, 24.0));
                 if fx.clicked() {
                     app.open_dialog("insertFunction", json!({}));
                 }
-                layout.buttons = cancel.rect.union(fx.rect);
+                layout.buttons = buttons.union(fx.rect);
                 if let Some(badge) = python_badge(app, ui, &t) {
                     layout.buttons = layout.buttons.union(badge);
                 }

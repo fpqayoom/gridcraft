@@ -3,13 +3,37 @@ use super::geo::Geo;
 use super::interact::{hidden_col_edge, hidden_row_edge};
 #[cfg(test)]
 use super::show::hidden_around;
-use super::{CellRef, Color32, Painter, RangeRef, Rect, SelectionMode, Sheet, SheetApp, Stroke, StrokeKind, Tokens, json, pos2, vec2};
+use super::{
+    CellRef, Color32, Painter, RangeRef, Rect, SelectionCorner, SelectionMode, Sheet, SheetApp, Stroke, StrokeKind, Tokens, json, pos2, vec2,
+};
 
 /// Where the active cell is on screen: the whole merged cell when it is part of one.
 fn active_rect(geo: &Geo, sh: &Sheet, sel: &gridcraft_engine::Selection) -> Rect {
     match sh.merge_at(sel.active) {
         Some(m) => geo.range_rect(sh, m),
         None => geo.cell_rect(sh, sel.active),
+    }
+}
+
+pub(super) fn selection_handle_rects(geo: &Geo, sh: &Sheet, sel: &gridcraft_engine::Selection) -> (Rect, Rect) {
+    let bounds = geo.range_rect(sh, sel.current());
+    (Rect::from_center_size(bounds.left_top(), vec2(44.0, 44.0)), Rect::from_center_size(bounds.right_bottom(), vec2(44.0, 44.0)))
+}
+
+pub(super) fn selection_handle_at(geo: &Geo, sh: &Sheet, sel: &gridcraft_engine::Selection, p: egui::Pos2) -> Option<SelectionCorner> {
+    let (start, end) = selection_handle_rects(geo, sh, sel);
+    let start_hit = !sel.is_single_cell() && start.contains(p);
+    let end_hit = end.contains(p);
+    match (start_hit, end_hit) {
+        (true, false) => Some(SelectionCorner::Start),
+        (false, true) => Some(SelectionCorner::End),
+        (true, true) => {
+            let bounds = geo.range_rect(sh, sel.current());
+            let start_distance = (p - bounds.left_top()).length_sq();
+            let end_distance = (p - bounds.right_bottom()).length_sq();
+            Some(if start_distance <= end_distance { SelectionCorner::Start } else { SelectionCorner::End })
+        }
+        (false, false) => None,
     }
 }
 
@@ -127,8 +151,16 @@ pub(crate) fn paint_selection(input: SelectionPaintInput<'_>) {
             p.rect_filled(side, 0.0, t.sel_border);
         }
     }
-    if active_here && sel.ranges.len() > 1 {
+    if active_here && !sel.is_single_cell() {
         p.rect_stroke(active, 0.0, Stroke::new(1.0, t.sel_border), StrokeKind::Inside);
+    }
+    if app.editor.is_none() && cur_here {
+        let corners = [(!sel.is_single_cell()).then_some(outline.left_top()), Some(outline.right_bottom())];
+        for corner in corners.into_iter().flatten() {
+            let handle = Rect::from_center_size(corner, vec2(12.0, 12.0));
+            p.rect_filled(handle.expand(1.0), 2.0, Color32::WHITE);
+            p.rect_filled(handle, 2.0, t.sel_border);
+        }
     }
     // Fill handle (bottom-right of the current area).
     if app.editor.is_none() && range_in_pane(RangeRef::cell(sel.current().end), rows, cols) {
