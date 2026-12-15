@@ -4,7 +4,7 @@ use super::editor::validation_arrow;
 use super::geo::Geo;
 use super::keyboard::keyboard;
 use super::menus::set_fill_tag;
-use super::selection::{add_mode_base, select_ranges};
+use super::selection::{add_mode_base, select_ranges, selection_handle_rects};
 use super::tables::{is_filter_button, table_headings};
 use super::{
     CellRef, Color32, CursorIcon, Drag, EditState, MAX_COLS, MAX_ROWS, Painter, Pos2, RangeRef, Rect, SelectionMode, Sheet, SheetApp, Stroke, Tokens,
@@ -38,6 +38,9 @@ struct InteractionInput<'a> {
     border_panes: Vec<Rect>,
     freeze_columns: Rect,
     freeze_rows: Rect,
+    touch_input: bool,
+    selection_start_handle: egui::Response,
+    selection_end_handle: egui::Response,
 }
 
 impl InteractionInput<'_> {
@@ -92,6 +95,22 @@ pub(super) fn interact(
     let sel = app.session.active().map(|d| d.selection.clone()).unwrap_or_default();
     let cur_rect = geo.range_rect(sh, sel.current());
     let handle = Rect::from_center_size(cur_rect.right_bottom(), vec2(9.0, 9.0));
+    let (start_rect, end_rect) = selection_handle_rects(geo, sh, &sel);
+    let has_start_handle = app.editor.is_none() && !sel.is_single_cell();
+    let touch_input = ctx.input(|i| i.any_touches());
+    let selection_start_handle = ui.interact(
+        if has_start_handle { geo.mirror_rect(start_rect) } else { Rect::NOTHING },
+        ui.scope_id().with("selection.resize.start"),
+        if has_start_handle { egui::Sense::drag() } else { egui::Sense::hover() },
+    );
+    let selection_end_handle = ui.interact(
+        if app.editor.is_none() && touch_input { geo.mirror_rect(end_rect) } else { Rect::NOTHING },
+        ui.scope_id().with("selection.resize.end"),
+        if app.editor.is_none() && touch_input { egui::Sense::drag() } else { egui::Sense::hover() },
+    );
+    let language = crate::i18n::current(ui.ctx());
+    selection_start_handle.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, has_start_handle, language.tr("Resize selection start")));
+    selection_end_handle.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, language.tr("Resize selection end")));
     // The fill handle and the move border only react in the panes where they are painted, not
     // over the frozen rows/columns that a scrolled selection lies under.
     let handle_panes = geo.range_panes(RangeRef::cell(sel.current().end));
@@ -122,8 +141,21 @@ pub(super) fn interact(
         border_panes,
         freeze_columns: freeze_cols,
         freeze_rows,
+        touch_input,
+        selection_start_handle,
+        selection_end_handle,
     };
     if handle_draw_tool(app, &input) {
+        return;
+    }
+    if input.selection_start_handle.drag_started() {
+        app.grid.drag = Drag::ResizeSelection { corner: super::SelectionCorner::Start, fixed: sel.current().end };
+        app.grid.drag_select = true;
+        return;
+    }
+    if input.selection_end_handle.drag_started() {
+        app.grid.drag = Drag::ResizeSelection { corner: super::SelectionCorner::End, fixed: sel.current().start };
+        app.grid.drag_select = true;
         return;
     }
     // A plain click on a slicer value tile toggles it (Ctrl/Cmd for multi-select); the clear
@@ -440,6 +472,19 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
 
     // Where the press began (a drag is only recognised after the pointer has moved).
     let Some(p) = pointer.map(|p| geo.mirror_pos(p)).or(pos) else { return };
+    if input.touch_input
+        && let Some(corner) = super::selection::selection_handle_at(geo, sh, sel, p)
+    {
+        app.grid.drag = Drag::ResizeSelection {
+            corner,
+            fixed: match corner {
+                super::SelectionCorner::Start => sel.current().end,
+                super::SelectionCorner::End => sel.current().start,
+            },
+        };
+        app.grid.drag_select = true;
+        return;
+    }
     // The outline band's − / + and level buttons act on release, like buttons.
     if let Some(action) = crate::outline::hit(geo, sh, p) {
         if primary_clicked {
@@ -733,7 +778,8 @@ fn handle_dragging(app: &mut SheetApp, input: &InteractionInput<'_>) {
         app.grid.drag = Drag::None;
         app.grid.resize_base = None;
     }
-    if resp.dragged()
+    let selection_resize_dragged = matches!(app.grid.drag, Drag::ResizeSelection { .. }) && (input.any_pointer_down || resp.dragged());
+    if (resp.dragged() || selection_resize_dragged)
         && let Some(p) = pos
     {
         // Auto-scroll near edges.
@@ -756,6 +802,16 @@ fn handle_dragging(app: &mut SheetApp, input: &InteractionInput<'_>) {
             geo.col_at(sh, p.x.clamp(geo.cells.left() + 1.0, geo.cells.right() - 1.0)),
         );
         match app.grid.drag.clone() {
+            Drag::ResizeSelection { corner, fixed } => {
+                let moving = pc;
+                let range = RangeRef::new(moving, fixed);
+                let active = match corner {
+                    super::SelectionCorner::Start => fixed,
+                    super::SelectionCorner::End => moving,
+                };
+                let _ = app.run("selection.set", json!({"range": range.a1(), "active": active.a1()}));
+                scroll_by(app, auto);
+            }
             Drag::Select => {
                 select_to_pointer(app, geo, sh, wb, p);
                 scroll_by(app, auto);

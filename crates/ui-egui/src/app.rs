@@ -61,6 +61,7 @@ impl SheetApp {
             #[cfg(not(target_arch = "wasm32"))]
             agent_seen_draft: None,
             grid: grid::GridState {
+                cell_toolbar_expanded: true,
                 last_border: "bottom".into(),
                 last_fill: "#FFFF00".into(),
                 last_font_color: "#C00000".into(),

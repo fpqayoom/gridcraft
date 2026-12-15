@@ -3,7 +3,7 @@ use super::cursor::update_cursor;
 use super::editor::{in_cell_editor, list_picker, list_search, validation_arrow};
 use super::geo::Geo;
 use super::interact::{interact, paint_freeze_handles};
-use super::menus::{context_menu, error_check_tag, fill_menu, fill_options_tag, filter_menu, header_menu, object_menu};
+use super::menus::{cell_toolbar, context_menu, error_check_tag, fill_menu, fill_options_tag, filter_menu, header_menu, object_menu};
 use super::quadrant::{LabelHit, QuadrantPaint, mirror_painted, paint_quadrant};
 use super::selection::{SelectionPaintInput, paint_selection};
 use super::tables::{TableHeading, paint_filter_button, table_headings};
@@ -130,7 +130,17 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     }
     // A one-finger touch drag pans the sheet, the content following the finger; it doesn't select.
     // (Two fingers pinch-zoom through `zoom_delta` above.)
-    if resp.drag_started() && ui.input(|i| i.any_touches()) {
+    if ui.input(|i| i.any_touches()) {
+        app.grid.touch_ui = true;
+    }
+    let touch_on_selection_handle = app.editor.is_none()
+        && app.grid.geo.as_ref().is_some_and(|geo| {
+            ui.input(|i| {
+                i.any_touches()
+                    && i.pointer.press_origin().is_some_and(|p| super::selection::selection_handle_at(geo, sh, &sel, geo.mirror_pos(p)).is_some())
+            })
+        });
+    if resp.drag_started() && ui.input(|i| i.any_touches()) && !touch_on_selection_handle {
         app.grid.touch_pan = true;
     }
     if app.grid.touch_pan && resp.dragged() && ui.input(|i| i.multi_touch().is_none()) {
@@ -411,6 +421,7 @@ fn show_grid_interactions(
     list_picker(app, ui, geo, previous_popups.1 == app.grid.list_picker);
     header_menu(app, ui, previous_popups.2 == app.grid.header_menu);
     context_menu(app, ui);
+    cell_toolbar(app, ui, geo, sh);
     fill_menu(app, ui, previous_popups.3 == app.grid.fill_menu);
     fill_options_tag(app, ui, geo, sh);
     object_menu(app, ui);

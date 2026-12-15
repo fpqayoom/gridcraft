@@ -16,6 +16,7 @@ mod borders;
 mod cascading_filter_values;
 mod cell_editor_caret;
 mod cell_pictures;
+mod cell_toolbar;
 mod cf_rule_pick;
 mod cf_rules_manager;
 mod chart_data_drag;
